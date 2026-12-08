@@ -18,3 +18,4 @@ Static HtmlTool site for GitHub Pages: HTML, CSS, and client-side JavaScript onl
 - Copy a color from the picture with the eyedropper, or Alt+click. The pen then uses that color.
 - Darker, Brighter, and the shade slider change the lightness of the selected color and keep its hue.
 - Transparent block, toggled with Ctrl+Alt+B or the chip at the bottom-right. The pen can cover only pixels that already have color. While the block is on, empty pixels are washed grey. That wash is not saved into the PNG.
+- Tile mode repeats the picture in a 3×3 grid so opposite edges sit against each other. Paint any copy; a brush that crosses an edge continues on the opposite side. The saved PNG is still one tile.

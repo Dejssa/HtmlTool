@@ -1,4 +1,5 @@
 const MAX_SIDE = 4096;
+const TILE_SPAN = 3;
 
 const undoIcon = `
   <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -66,6 +67,7 @@ export function mountDraw(root) {
         <span class="zoom-readout" title="Ctrl+scroll to zoom">Fit</span>
         <button type="button" class="tool" data-action="zoom-in" aria-label="Zoom in" title="Zoom in" disabled>+</button>
         <button type="button" class="tool wide" data-action="zoom-fit" disabled>Fit</button>
+        <button type="button" class="tool wide" data-action="tile" aria-pressed="false" aria-label="Tile mode" title="Repeat the image in a 3×3 grid so you can see how the edges meet" disabled>Tile</button>
         <span class="sep" aria-hidden="true"></span>
         <button type="button" class="tool" data-action="undo" aria-label="Undo" title="Undo (Ctrl+Z)" disabled>${undoIcon}</button>
         <button type="button" class="tool redo" data-action="redo" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled>${undoIcon}</button>
@@ -82,11 +84,21 @@ export function mountDraw(root) {
           </div>
         </div>
         <div class="canvas-frame" hidden>
-          <div class="canvas-wrap">
-            <canvas class="base"></canvas>
-            <canvas class="ink" aria-label="Drawing surface"></canvas>
-            <canvas class="veil" hidden aria-hidden="true"></canvas>
-            <div class="pixel-grid" hidden></div>
+          <div class="tile-grid">
+            <canvas class="tile-copy" style="grid-area: 1 / 1" aria-hidden="true"></canvas>
+            <canvas class="tile-copy" style="grid-area: 1 / 2" aria-hidden="true"></canvas>
+            <canvas class="tile-copy" style="grid-area: 1 / 3" aria-hidden="true"></canvas>
+            <canvas class="tile-copy" style="grid-area: 2 / 1" aria-hidden="true"></canvas>
+            <div class="canvas-wrap">
+              <canvas class="base"></canvas>
+              <canvas class="ink" aria-label="Drawing surface"></canvas>
+              <canvas class="veil" hidden aria-hidden="true"></canvas>
+              <div class="pixel-grid" hidden></div>
+            </div>
+            <canvas class="tile-copy" style="grid-area: 2 / 3" aria-hidden="true"></canvas>
+            <canvas class="tile-copy" style="grid-area: 3 / 1" aria-hidden="true"></canvas>
+            <canvas class="tile-copy" style="grid-area: 3 / 2" aria-hidden="true"></canvas>
+            <canvas class="tile-copy" style="grid-area: 3 / 3" aria-hidden="true"></canvas>
           </div>
         </div>
       </div>
@@ -110,6 +122,8 @@ export function mountDraw(root) {
   const stage = root.querySelector(".stage");
   const empty = root.querySelector(".empty");
   const frame = root.querySelector(".canvas-frame");
+  const tileGrid = root.querySelector(".tile-grid");
+  const tileCopies = [...root.querySelectorAll(".tile-copy")];
   const wrap = root.querySelector(".canvas-wrap");
   const grid = root.querySelector(".pixel-grid");
   const base = root.querySelector(".base");
@@ -134,6 +148,7 @@ export function mountDraw(root) {
   const zoomOutBtn = root.querySelector('[data-action="zoom-out"]');
   const zoomInBtn = root.querySelector('[data-action="zoom-in"]');
   const zoomFitBtn = root.querySelector('[data-action="zoom-fit"]');
+  const tileBtn = root.querySelector('[data-action="tile"]');
   const zoomReadout = root.querySelector(".zoom-readout");
   const baseCtx = base.getContext("2d");
   const inkCtx = ink.getContext("2d");
@@ -152,6 +167,8 @@ export function mountDraw(root) {
   let scaledNote = "";
   let zoom = 1;
   let zoomMode = "fit";
+  let tileMode = false;
+  let tileFrame = 0;
   let disposed = false;
   let loadToken = 0;
   let pendingUrl = null;
@@ -168,7 +185,14 @@ export function mountDraw(root) {
     if (!ready) return "No image loaded";
     const marks = strokes.length === 1 ? "1 mark" : `${strokes.length} marks`;
     const scaled = scaledNote ? ` · ${scaledNote}` : "";
-    return `${fileName} · ${base.width}×${base.height}${scaled} · ${marks}`;
+    const tiled = tileMode ? " · 3×3 tile" : "";
+    return `${fileName} · ${base.width}×${base.height}${scaled} · ${marks}${tiled}`;
+  }
+
+  function applyTileMode() {
+    const on = tileMode && ready;
+    frame.classList.toggle("is-tiled", on);
+    tileGrid.classList.toggle("is-pick", on && tool === "pick");
   }
 
   function sync() {
@@ -198,6 +222,9 @@ export function mountDraw(root) {
     zoomOutBtn.disabled = locked || !canZoomOut();
     zoomInBtn.disabled = locked || !canZoomIn();
     zoomFitBtn.disabled = locked;
+    tileBtn.disabled = locked;
+    tileBtn.setAttribute("aria-pressed", String(tileMode));
+    applyTileMode();
     sizeReadout.textContent = `${sizeInput.value} px`;
     zoomReadout.textContent = zoomLabel();
     meta.textContent = describe();
@@ -219,11 +246,16 @@ export function mountDraw(root) {
     return `${Math.round(zoom * 100)}%`;
   }
 
+  function viewSpan() {
+    return tileMode ? TILE_SPAN : 1;
+  }
+
   function fitScale() {
     const pad = 56;
     const maxW = Math.max(1, stage.clientWidth - pad);
     const maxH = Math.max(1, stage.clientHeight - pad);
-    return Math.min(maxW / base.width, maxH / base.height);
+    const span = viewSpan();
+    return Math.min(maxW / (base.width * span), maxH / (base.height * span));
   }
 
   function preferredZoom() {
@@ -235,20 +267,62 @@ export function mountDraw(root) {
   function layout() {
     if (!ready) return;
     if (zoomMode === "fit") zoom = preferredZoom();
-    wrap.style.width = `${Math.max(1, Math.round(base.width * zoom))}px`;
-    wrap.style.height = `${Math.max(1, Math.round(base.height * zoom))}px`;
-    const pixelScreen = wrap.clientWidth / base.width;
-    grid.hidden = pixelScreen < 6;
-    grid.style.setProperty("--pixel", `${pixelScreen}px`);
+    const tileW = Math.max(1, Math.round(base.width * zoom));
+    const tileH = Math.max(1, Math.round(base.height * zoom));
+    wrap.style.width = `${tileW}px`;
+    wrap.style.height = `${tileH}px`;
+    for (const copy of tileCopies) {
+      copy.style.width = `${tileW}px`;
+      copy.style.height = `${tileH}px`;
+    }
+    const pixelScreen = tileW / base.width;
+    const showGrid = pixelScreen >= 6;
+    grid.hidden = tileMode || !showGrid;
+    tileGrid.classList.toggle("show-grid", tileMode && showGrid);
+    const pixel = `${pixelScreen}px`;
+    grid.style.setProperty("--pixel", pixel);
+    tileGrid.style.setProperty("--pixel", pixel);
+  }
+
+  function viewSize() {
+    const span = viewSpan();
+    return { width: base.width * span, height: base.height * span };
+  }
+
+  function viewSurface() {
+    return tileMode ? tileGrid : ink;
   }
 
   function imagePoint(event) {
-    const rect = ink.getBoundingClientRect();
-    const scaleX = rect.width ? ink.width / rect.width : 1;
-    const scaleY = rect.height ? ink.height / rect.height : 1;
+    const surface = viewSurface();
+    const rect = surface.getBoundingClientRect();
+    const size = viewSize();
+    const scaleX = rect.width ? size.width / rect.width : 1;
+    const scaleY = rect.height ? size.height / rect.height : 1;
     return {
       x: (event.clientX - rect.left) * scaleX,
       y: (event.clientY - rect.top) * scaleY,
+    };
+  }
+
+  function viewPixelAt(event) {
+    const point = imagePoint(event);
+    const size = viewSize();
+    return {
+      x: Math.min(size.width - 1, Math.max(0, Math.floor(point.x))),
+      y: Math.min(size.height - 1, Math.max(0, Math.floor(point.y))),
+    };
+  }
+
+  function mod(value, span) {
+    return ((value % span) + span) % span;
+  }
+
+  function toImagePixel(pixel) {
+    if (!tileMode) return pixel;
+    return {
+      x: mod(pixel.x, base.width),
+      y: mod(pixel.y, base.height),
     };
   }
 
@@ -257,11 +331,7 @@ export function mountDraw(root) {
   }
 
   function pixelAt(event) {
-    const point = imagePoint(event);
-    return {
-      x: Math.min(ink.width - 1, Math.max(0, Math.floor(point.x))),
-      y: Math.min(ink.height - 1, Math.max(0, Math.floor(point.y))),
-    };
+    return toImagePixel(viewPixelAt(event));
   }
 
   function linePixels(x0, y0, x1, y1) {
@@ -395,9 +465,7 @@ export function mountDraw(root) {
     return inkAlpha > 0 || baseAlpha[y * ink.width + x] > 0;
   }
 
-  function plot(ctx, pixel, size, strokeTool, color, protect) {
-    const originX = pixel.x - Math.floor((size - 1) / 2);
-    const originY = pixel.y - Math.floor((size - 1) / 2);
+  function paintBrush(ctx, originX, originY, size, strokeTool, color, protect) {
     ctx.save();
     ctx.imageSmoothingEnabled = false;
     if (strokeTool === "eraser") {
@@ -428,16 +496,61 @@ export function mountDraw(root) {
     ctx.restore();
   }
 
+  function plot(ctx, pixel, size, strokeTool, color, protect, wrap) {
+    const originX = pixel.x - Math.floor((size - 1) / 2);
+    const originY = pixel.y - Math.floor((size - 1) / 2);
+    if (!wrap) {
+      paintBrush(ctx, originX, originY, size, strokeTool, color, protect);
+      return;
+    }
+    const offsetsX = [0];
+    const offsetsY = [0];
+    if (originX < 0) offsetsX.push(ink.width);
+    if (originX + size > ink.width) offsetsX.push(-ink.width);
+    if (originY < 0) offsetsY.push(ink.height);
+    if (originY + size > ink.height) offsetsY.push(-ink.height);
+    for (const offsetX of offsetsX) {
+      for (const offsetY of offsetsY) {
+        paintBrush(ctx, originX + offsetX, originY + offsetY, size, strokeTool, color, protect);
+      }
+    }
+  }
+
   function paintStroke(ctx, stroke) {
     for (const pixel of stroke.points) {
-      plot(ctx, pixel, stroke.size, stroke.tool, stroke.color, stroke.protect);
+      plot(ctx, pixel, stroke.size, stroke.tool, stroke.color, stroke.protect, stroke.wrap);
     }
   }
 
   function paintPixels(pixels, stroke) {
     for (const pixel of pixels) {
-      plot(inkCtx, pixel, stroke.size, stroke.tool, stroke.color, stroke.protect);
+      plot(inkCtx, pixel, stroke.size, stroke.tool, stroke.color, stroke.protect, stroke.wrap);
     }
+    scheduleTiles();
+  }
+
+  function paintTileCopies() {
+    if (!tileMode || !ready) return;
+    for (const copy of tileCopies) {
+      if (copy.width !== base.width || copy.height !== base.height) {
+        copy.width = base.width;
+        copy.height = base.height;
+      }
+      const ctx = copy.getContext("2d");
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, copy.width, copy.height);
+      ctx.drawImage(base, 0, 0);
+      ctx.drawImage(ink, 0, 0);
+      if (!veil.hidden) ctx.drawImage(veil, 0, 0);
+    }
+  }
+
+  function scheduleTiles() {
+    if (!tileMode || !ready || tileFrame) return;
+    tileFrame = requestAnimationFrame(() => {
+      tileFrame = 0;
+      if (!disposed) paintTileCopies();
+    });
   }
 
   function paintVeil() {
@@ -471,11 +584,31 @@ export function mountDraw(root) {
     for (const stroke of strokes) paintStroke(inkCtx, stroke);
     if (current) paintStroke(inkCtx, current);
     paintVeil();
+    paintTileCopies();
   }
 
   function toggleBlock() {
     blockTransparent = !blockTransparent;
     paintVeil();
+    paintTileCopies();
+    sync();
+  }
+
+  function revealCenter() {
+    const stageRect = stage.getBoundingClientRect();
+    const rect = wrap.getBoundingClientRect();
+    stage.scrollLeft += rect.left + rect.width / 2 - (stageRect.left + stageRect.width / 2);
+    stage.scrollTop += rect.top + rect.height / 2 - (stageRect.top + stageRect.height / 2);
+  }
+
+  function toggleTile() {
+    if (!ready) return;
+    tileMode = !tileMode;
+    preview.hidden = true;
+    applyTileMode();
+    layout();
+    paintTileCopies();
+    revealCenter();
     sync();
   }
 
@@ -501,6 +634,7 @@ export function mountDraw(root) {
     frame.hidden = false;
     setAlert("");
     layout();
+    paintTileCopies();
     sync();
   }
 
@@ -644,19 +778,25 @@ export function mountDraw(root) {
       preview.hidden = true;
       return;
     }
-    const pixel = pixelAt(event);
+    const surface = viewSurface();
+    const rect = surface.getBoundingClientRect();
+    const size = viewSize();
+    if (!rect.width || !rect.height) {
+      preview.hidden = true;
+      return;
+    }
+    const scaleX = rect.width / size.width;
+    const scaleY = rect.height / size.height;
+    const pixel = viewPixelAt(event);
     const picking = tool === "pick" || event.altKey;
-    const size = picking ? 1 : brushSize();
-    const originX = pixel.x - Math.floor((size - 1) / 2);
-    const originY = pixel.y - Math.floor((size - 1) / 2);
-    const rect = ink.getBoundingClientRect();
-    const scaleX = rect.width / ink.width;
-    const scaleY = rect.height / ink.height;
+    const brush = picking ? 1 : brushSize();
+    const originX = pixel.x - Math.floor((brush - 1) / 2);
+    const originY = pixel.y - Math.floor((brush - 1) / 2);
     preview.hidden = false;
     preview.classList.toggle("is-pick", picking);
     preview.classList.toggle("is-eraser", !picking && tool === "eraser");
-    preview.style.width = `${size * scaleX}px`;
-    preview.style.height = `${size * scaleY}px`;
+    preview.style.width = `${brush * scaleX}px`;
+    preview.style.height = `${brush * scaleY}px`;
     preview.style.left = `${rect.left + originX * scaleX}px`;
     preview.style.top = `${rect.top + originY * scaleY}px`;
   }
@@ -666,13 +806,13 @@ export function mountDraw(root) {
     const rect = stage.getBoundingClientRect();
     const pointX = clientX ?? rect.left + rect.width / 2;
     const pointY = clientY ?? rect.top + rect.height / 2;
-    const before = wrap.getBoundingClientRect();
+    const before = viewSurface().getBoundingClientRect();
     const relX = before.width ? (pointX - before.left) / before.width : 0.5;
     const relY = before.height ? (pointY - before.top) / before.height : 0.5;
     zoomMode = "manual";
     zoom = next;
     layout();
-    const after = wrap.getBoundingClientRect();
+    const after = viewSurface().getBoundingClientRect();
     stage.scrollLeft += after.left + relX * after.width - pointX;
     stage.scrollTop += after.top + relY * after.height - pointY;
     preview.hidden = true;
@@ -700,7 +840,7 @@ export function mountDraw(root) {
     }
     pointerId = event.pointerId;
     try {
-      ink.setPointerCapture(event.pointerId);
+      tileGrid.setPointerCapture(event.pointerId);
     } catch {
       // The stroke still ends on pointerup if the pointer is already gone.
     }
@@ -709,7 +849,9 @@ export function mountDraw(root) {
       color: colorInput.value,
       size: brushSize(),
       protect: blockTransparent,
+      wrap: tileMode,
       points: [pixel],
+      view: viewPixelAt(event),
     };
     placePreview(event);
     paintPixels([pixel], current);
@@ -718,16 +860,18 @@ export function mountDraw(root) {
   function onPointerMove(event) {
     if (event.pointerType !== "touch") placePreview(event);
     if (!current || event.pointerId !== pointerId) return;
-    const pixel = pixelAt(event);
-    const last = current.points[current.points.length - 1];
-    if (pixel.x === last.x && pixel.y === last.y) return;
-    const added = linePixels(last.x, last.y, pixel.x, pixel.y).slice(1);
+    const viewPixel = viewPixelAt(event);
+    const last = current.view;
+    if (viewPixel.x === last.x && viewPixel.y === last.y) return;
+    const added = linePixels(last.x, last.y, viewPixel.x, viewPixel.y).slice(1).map(toImagePixel);
+    current.view = viewPixel;
     current.points.push(...added);
     paintPixels(added, current);
   }
 
   function onPointerUp(event) {
     if (!current || event.pointerId !== pointerId) return;
+    delete current.view;
     strokes.push(current);
     current = null;
     pointerId = null;
@@ -822,6 +966,7 @@ export function mountDraw(root) {
       layout();
       sync();
     }
+    if (action === "tile") toggleTile();
   }
 
   function onWheel(event) {
@@ -847,12 +992,12 @@ export function mountDraw(root) {
     applyShade(Number(shadeInput.value));
     sync();
   });
-  ink.addEventListener("pointerdown", onPointerDown);
-  ink.addEventListener("pointermove", onPointerMove);
-  ink.addEventListener("pointerup", onPointerUp);
-  ink.addEventListener("pointercancel", onPointerUp);
-  ink.addEventListener("lostpointercapture", onPointerUp);
-  ink.addEventListener("pointerleave", () => {
+  tileGrid.addEventListener("pointerdown", onPointerDown);
+  tileGrid.addEventListener("pointermove", onPointerMove);
+  tileGrid.addEventListener("pointerup", onPointerUp);
+  tileGrid.addEventListener("pointercancel", onPointerUp);
+  tileGrid.addEventListener("lostpointercapture", onPointerUp);
+  tileGrid.addEventListener("pointerleave", () => {
     if (!current) preview.hidden = true;
   });
   stage.addEventListener("wheel", onWheel, { passive: false });
@@ -868,6 +1013,7 @@ export function mountDraw(root) {
 
   return () => {
     disposed = true;
+    if (tileFrame) cancelAnimationFrame(tileFrame);
     if (pendingUrl) {
       URL.revokeObjectURL(pendingUrl);
       pendingUrl = null;
