@@ -1,0 +1,41 @@
+---
+description: Site must run as static HTML and JavaScript on GitHub Pages
+alwaysApply: true
+---
+
+# GitHub Pages (static HTML + JS)
+
+This project is a static site published on GitHub Pages. Every change must work when the committed files are served as-is, with no build step and no backend.
+
+## Allowed
+
+- HTML, CSS, and client-side JavaScript, including ES modules
+- Static assets the browser can fetch (images, fonts, JSON, and similar files)
+- Browser storage (`localStorage`, `sessionStorage`, IndexedDB) and in-memory state
+
+## Not allowed
+
+- Servers, serverless functions, databases, or any runtime other than the browser
+- A build or dev server required to open the site
+- Root-absolute URLs (`/app.js`, `/api/...`). Project sites are served from `/<repo>/`
+- Server rewrites, server-set cookies, or secret environment variables at runtime
+
+## Paths
+
+- Link scripts, styles, and pages with relative URLs (`./app.js`, `css/app.css`).
+- Match filename case exactly. GitHub Pages is case-sensitive.
+- Keep a root `index.html` as the entry point.
+- Keep an empty `.nojekyll` at the publish root so Jekyll does not drop files or folders whose names start with `_`.
+
+```html
+<!-- breaks on https://user.github.io/repo/ -->
+<script src="/app.js"></script>
+
+<!-- works on GitHub Pages -->
+<script type="module" src="./app.js"></script>
+```
+
+## Routing and data
+
+- Use normal relative links or hash routes (`#/view`). Deep links must not depend on a server fallback.
+- Load data with `fetch` of same-origin static files, or third-party APIs that allow browser CORS. Do not add a same-origin API.
